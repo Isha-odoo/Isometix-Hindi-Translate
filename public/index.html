@@ -32,20 +32,23 @@
     <input id="pw" type="password" placeholder="App password">
     <select id="source">
       <option value="tab">Audio from a browser tab (computer)</option>
-      <option value="mic">Audio from microphone (phone)</option>
+      <option value="mic">Phone: listen through microphone</option>
     </select>
     <button id="start" class="primary">Start subtitles</button>
     <button id="full">Full screen</button>
   </div>
   <p class="hint">Computer (Chrome or Edge): press Start, pick the tab that is playing the video, and switch on "Share tab audio".
-  Phone: play the video loudly on a second device and use the microphone option.</p>
+  Phone: load the video here, tap play, remove headphones, turn the volume up and press Start. The microphone hears the phone speaker. Stay on this page with the screen on.</p>
   <div id="stage"><div id="video"></div><div id="sub" lang="hi"></div></div>
   <p id="status">Stopped</p>
+  <p class="hint">Sound level: <meter id="level" min="0" max="1" value="0"></meter></p>
+  <p class="hint">Heard: <span id="heard" lang="gu">-</span></p>
   <div id="history" lang="hi"></div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let ws, ctx, stream, line = '', fresh;
+let ws, ctx, stream, lock, line = '', fresh;
+if (/Android|iPhone|iPad/i.test(navigator.userAgent)) $('source').value = 'mic';
 
 function videoId(text) {
   try {
@@ -85,7 +88,8 @@ function show(text) {
 
 function stop(message = 'Stopped') {
   ws?.close(); stream?.getTracks().forEach((t) => t.stop()); ctx?.close();
-  ws = ctx = stream = null;
+  lock?.release().catch(() => {});
+  ws = ctx = stream = lock = null;
   $('start').textContent = 'Start subtitles';
   $('status').textContent = message;
 }
@@ -107,6 +111,8 @@ async function start() {
     }
     stream.getTracks().forEach((t) => (t.onended = () => stop()));
 
+    lock = await navigator.wakeLock?.request('screen').catch(() => null); // keep the screen on
+
     ctx = new AudioContext();
     await ctx.audioWorklet.addModule('worklet.js');
     await ctx.resume();
@@ -117,12 +123,18 @@ async function start() {
     const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws = sock;
     $('status').textContent = 'Connecting...';
-    node.port.onmessage = (e) => sock.readyState === 1 && sock.send(e.data);
+    node.port.onmessage = (e) => {
+      let peak = 0;
+      for (const v of new Int16Array(e.data)) peak = Math.max(peak, Math.abs(v));
+      $('level').value = Math.min(1, (peak / 32768) * 3);
+      if (sock.readyState === 1) sock.send(e.data);
+    };
     sock.onopen = () => sock.send(JSON.stringify({ password: $('pw').value }));
     sock.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.type === 'ready') $('status').textContent = 'Listening';
       else if (m.type === 'hi') show(m.text);
+      else if (m.type === 'gu') $('heard').textContent = ($('heard').textContent + m.text).slice(-120);
       else if (m.type === 'status') $('status').textContent = m.text;
       else if (m.type === 'error') stop(m.text);
     };
